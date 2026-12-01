@@ -54,13 +54,31 @@ async function qrSaveVersion(){
         savedAt: new Date().toISOString()
     };
 
+    // Monthly auto-publish settings
+    var autoOn = !!(document.getElementById('qr_auto') && document.getElementById('qr_auto').checked);
+    if(autoOn){
+        if(!ver.upi || ver.upi.indexOf('@') < 0){ showToast('❌ Auto-publish needs a valid UPI ID', false); return; }
+        if(!(parseFloat(ver.amt) > 0))           { showToast('❌ Auto-publish needs an amount', false); return; }
+        if(!Object.keys(ver.members).length)     { showToast('❌ Add at least one member for auto-publish', false); return; }
+    }
+    ver.auto   = autoOn;
+    ver.pubDay = _qrClampDay(document.getElementById('qr_pub_day') && document.getElementById('qr_pub_day').value, 1);
+    ver.dueDay = _qrClampDay(document.getElementById('qr_due_day') && document.getElementById('qr_due_day').value, 5);
+
     try{
         var list = await _qrFetchVersions();
         // Replace if same name exists, otherwise append
         var idx = list.findIndex(function(v){ return v.name === name; });
+        var prev = idx >= 0 ? list[idx] : null;
+        if(ver.auto){
+            // keep the original start month while auto stays on; otherwise start from the next relevant cycle
+            ver.autoStart = (prev && prev.auto && prev.autoStart) ? prev.autoStart : _qrFirstAutoCycle(ver);
+            ver.lastRun   = (prev && prev.lastRun)   || '';
+            ver.lastRunAt = (prev && prev.lastRunAt) || '';
+        }
         if(idx >= 0) list[idx] = ver; else list.push(ver);
         await _qrWriteVersions(list);
-        showToast('💾 Saved: ' + name, true);
+        showToast('💾 Saved: ' + name + (ver.auto ? ' · 🔄 auto-publish ON' : ''), true);
         qrRenderVersions();
     } catch(e){
         console.error(e);
@@ -81,6 +99,7 @@ function qrLoadVersion(ver){
         container.innerHTML = '';
         Object.entries(_qrSelectedMembers).forEach(function(e){ _renderQrChip(e[0], e[1]); });
     }
+    _qrFillAutoUI(ver);
     document.getElementById('qr_display').style.display = 'none';
     document.getElementById('qr_publish_status').textContent = '';
     showToast('📂 Loaded: ' + ver.name, true);
@@ -111,6 +130,7 @@ function qrNewForm(){
     document.getElementById('qr_display').style.display = 'none';
     var ps = document.getElementById('qr_publish_status');
     if(ps) ps.textContent = '';
+    _qrFillAutoUI(null);
 }
 
 async function qrRenderVersions(){
@@ -144,7 +164,8 @@ async function qrRenderVersions(){
         btn.style.cssText = 'background:rgba(243,156,18,0.12);border:1px solid rgba(243,156,18,0.35);color:#f39c12;border-radius:16px;padding:6px 12px;font-size:0.75rem;font-weight:700;cursor:pointer;text-align:left;max-width:85%;';
         btn.innerHTML = '📂 ' + ver.name
             + (ver.amt  ? ' <span style="color:var(--text-dim);">₹'+parseFloat(ver.amt).toLocaleString('en-IN')+'</span>' : '')
-            + (memberCount ? ' <span style="color:#a5b4fc;"> · '+memberCount+' members</span>' : '');
+            + (memberCount ? ' <span style="color:#a5b4fc;"> · '+memberCount+' members</span>' : '')
+            + (ver.auto ? ' <span style="color:#34d399;"> · 🔄 auto ' + _qrOrd(_qrClampDay(ver.dueDay,5)) + '</span>' : '');
         btn.onclick = (function(v){ return function(){ qrLoadVersion(v); }; })(ver);
 
         var del = document.createElement('button');
@@ -162,6 +183,19 @@ async function qrRenderVersions(){
 // QR — GENERATE / PUBLISH
 // ═══════════════════════════════════════════════════════════
 
+// Builds the UPI deep-link + QR image URL (no network call; the image loads when displayed)
+function _qrBuildPayload(upiId, amount, note){
+    var upiUrl = 'upi://pay?pa=' + encodeURIComponent(upiId)
+        + '&pn=' + encodeURIComponent('AK Chit Funds')
+        + '&am=' + Number(amount).toFixed(2)
+        + '&tn=' + encodeURIComponent(note)
+        + '&cu=INR';
+    var imgSrc = 'https://api.qrserver.com/v1/create-qr-code/?size=240x240'
+        + '&data=' + encodeURIComponent(upiUrl)
+        + '&bgcolor=ffffff&color=1a1a2e&margin=12&format=png';
+    return { upiUrl: upiUrl, imgSrc: imgSrc };
+}
+
 function generateStandaloneQr(){
     var upiId  = (document.getElementById('qr_upi').value  ||'').trim();
     var amount = parseFloat(document.getElementById('qr_amt').value) ||0;
@@ -173,15 +207,8 @@ function generateStandaloneQr(){
     if(!upiId.includes('@')){ showToast('❌ UPI ID must contain @ (e.g. 9876543210@ybl)', false); return; }
     if(!amount)             { showToast('❌ Enter amount', false); return; }
 
-    var upiUrl = 'upi://pay?pa=' + encodeURIComponent(upiId)
-        + '&pn=' + encodeURIComponent('AK Chit Funds')
-        + '&am=' + amount.toFixed(2)
-        + '&tn=' + encodeURIComponent(note)
-        + '&cu=INR';
-
-    var qrSrc = 'https://api.qrserver.com/v1/create-qr-code/?size=240x240'
-        + '&data=' + encodeURIComponent(upiUrl)
-        + '&bgcolor=ffffff&color=1a1a2e&margin=12&format=png';
+    var _pl = _qrBuildPayload(upiId, amount, note);
+    var upiUrl = _pl.upiUrl, qrSrc = _pl.imgSrc;
 
     _standaloneQrState = { upiUrl, upiId, amount, note, due, imgSrc: qrSrc };
 
@@ -240,12 +267,14 @@ function qrAddMember(){
     var list = document.getElementById('qr_member_list');
     if(list) list.style.display = 'none';
     showToast('✅ ' + name + ' added');
+    if(typeof qrAutoToggleUI === 'function') qrAutoToggleUI();
 }
 
 function qrRemoveMember(id){
     delete _qrSelectedMembers[id];
     var chip = document.getElementById('qrchip_' + id);
     if(chip) chip.remove();
+    if(typeof qrAutoToggleUI === 'function') qrAutoToggleUI();
 }
 
 async function publishQrToMember(){
@@ -265,7 +294,8 @@ async function publishQrToMember(){
                 memberId: mId, memberName: mName,
                 upiId: s.upiId, upiUrl: s.upiUrl, imgSrc: s.imgSrc,
                 amount: s.amount, note: s.note, due: s.due,
-                publishedAt: new Date().toISOString(), publishedBy: 'admin'
+                publishedAt: new Date().toISOString(), publishedBy: 'admin',
+                cycle: _qrMonthKey(new Date()), source: 'manual'
             });
             success++;
         } catch(e){ console.error(e); failed++; }
@@ -286,6 +316,7 @@ async function loadMemberQr(memberId){
     if(!area) return;
     area.innerHTML = '';
     try{
+        await qrAutoEnsureForMember(memberId);   // monthly auto-publish (no-op unless due)
         var doc = await db.collection('memberQrCodes').doc(memberId).get();
         if(!doc.exists) return;
         var d = doc.data();
@@ -879,4 +910,174 @@ async function onQrGroupChange() {
     } catch(e) {
         // If group fetch fails, keep current due date
     }
+}
+
+
+// ═══════════════════════════════════════════════════════════
+// QR — MONTHLY AUTO-PUBLISH (based on saved versions)
+// A saved version with "Auto-publish" ON publishes its QR to all its
+// members every month: published on `pubDay` (default 1st), due on
+// `dueDay` (default 5th). It runs automatically
+//   • when a member opens the app (their own QR is refreshed), and
+//   • when the admin opens the app (every member of every auto version).
+// Each published QR carries cycle = 'YYYY-MM' so it is never repeated.
+// ═══════════════════════════════════════════════════════════
+function _qrPad(n){ return (n < 10 ? '0' : '') + n; }
+function _qrClampDay(v, d){ v = parseInt(v, 10); if(isNaN(v)) v = d; return Math.min(28, Math.max(1, v)); }
+function _qrOrd(n){ var s = ['th','st','nd','rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+function _qrMonthKey(d){ return d.getFullYear() + '-' + _qrPad(d.getMonth() + 1); }
+var _QR_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+// Which monthly cycle is running on date `now` for this version, and its due date
+function qrCycleFor(ver, now){
+    now = now || new Date();
+    var P = _qrClampDay(ver.pubDay, 1), D = _qrClampDay(ver.dueDay, 5);
+    var y = now.getFullYear(), m = now.getMonth();
+    if(now.getDate() < P){ m--; if(m < 0){ m = 11; y--; } }
+    var dy = y, dm = m;
+    if(D < P){ dm++; if(dm > 11){ dm = 0; dy++; } }          // due day falls in the following month
+    return {
+        key:   y + '-' + _qrPad(m + 1),
+        due:   dy + '-' + _qrPad(dm + 1) + '-' + _qrPad(D),
+        label: _QR_MONTHS[m] + ' ' + y
+    };
+}
+
+// First cycle an auto version should act on: the current one if its due date is still ahead, else the next
+function _qrFirstAutoCycle(ver){
+    var now = new Date(), cyc = qrCycleFor(ver, now);
+    var today = now.getFullYear() + '-' + _qrPad(now.getMonth() + 1) + '-' + _qrPad(now.getDate());
+    if(today <= cyc.due) return cyc.key;
+    var p = cyc.key.split('-'), y = parseInt(p[0], 10), m = parseInt(p[1], 10);   // m is 1-based here = next month 0-based
+    if(m > 11){ m = 0; y++; }
+    return y + '-' + _qrPad(m + 1);
+}
+
+function _qrAutoReady(v){
+    return !!(v && v.auto && v.upi && v.upi.indexOf('@') > 0 && parseFloat(v.amt) > 0 && v.members && Object.keys(v.members).length);
+}
+
+async function _qrAutoWriteMember(ver, cyc, mId, mName){
+    var amount = parseFloat(ver.amt);
+    var note   = ver.note || 'ChitPayment';
+    var pl     = _qrBuildPayload(ver.upi, amount, note);
+    await db.collection('memberQrCodes').doc(mId).set({
+        memberId: mId, memberName: mName,
+        upiId: ver.upi, upiUrl: pl.upiUrl, imgSrc: pl.imgSrc,
+        amount: amount, note: note, due: cyc.due,
+        cycle: cyc.key, source: 'auto', versionName: ver.name,
+        publishedAt: new Date().toISOString(), publishedBy: 'auto'
+    });
+}
+
+// Member side: refresh own QR if this month's one has not been published yet
+async function qrAutoEnsureForMember(memberId){
+    try{
+        var vers = await _qrFetchVersions();
+        var ver  = vers.find(function(v){ return _qrAutoReady(v) && v.members[memberId]; });
+        if(!ver) return;
+        var cyc = qrCycleFor(ver);
+        if(ver.autoStart && cyc.key < ver.autoStart) return;
+        var snap = await db.collection('memberQrCodes').doc(memberId).get();
+        if(snap.exists && (snap.data().cycle || '') >= cyc.key) return;
+        await _qrAutoWriteMember(ver, cyc, memberId, ver.members[memberId]);
+    } catch(e){ console.warn('[QR auto] member refresh skipped:', e && e.message); }
+}
+
+// Admin side: publish for every member of every auto version that is due this month.
+// opts: { force: publish again even if already done, silent: no toasts, only: version name }
+async function qrAutoRunAll(opts){
+    opts = opts || {};
+    var done = 0, failed = 0, ran = [];
+    try{
+        var vers = await _qrFetchVersions();
+        for(var i = 0; i < vers.length; i++){
+            var ver = vers[i];
+            if(!_qrAutoReady(ver)) continue;
+            if(opts.only && ver.name !== opts.only) continue;
+            var cyc = qrCycleFor(ver);
+            if(!opts.force){
+                if(ver.autoStart && cyc.key < ver.autoStart) continue;
+                if(ver.lastRun === cyc.key) continue;
+            }
+            var ids = Object.keys(ver.members), verFailed = 0;
+            for(var k = 0; k < ids.length; k++){
+                try{
+                    if(!opts.force){
+                        var snap = await db.collection('memberQrCodes').doc(ids[k]).get();
+                        if(snap.exists && (snap.data().cycle || '') >= cyc.key) continue;
+                    }
+                    await _qrAutoWriteMember(ver, cyc, ids[k], ver.members[ids[k]]);
+                    done++;
+                } catch(e){ console.error('[QR auto]', e); verFailed++; failed++; }
+            }
+            if(!verFailed) ran.push({ name: ver.name, key: cyc.key });
+        }
+        if(ran.length){
+            // re-read before writing so edits made meanwhile are not lost; only touch the run markers
+            var fresh = await _qrFetchVersions();
+            ran.forEach(function(r){
+                var t = fresh.find(function(v){ return v.name === r.name; });
+                if(t){ t.lastRun = r.key; t.lastRunAt = new Date().toISOString(); }
+            });
+            await _qrWriteVersions(fresh);
+        }
+    } catch(e){
+        console.error('[QR auto] run failed', e);
+        if(!opts.silent) showToast('❌ Auto-publish failed — check connection', false);
+        return { done: done, failed: failed + 1 };
+    }
+    if(!opts.silent){
+        if(failed)      showToast('⚠️ Auto-publish: ' + done + ' sent, ' + failed + ' failed', false);
+        else if(done)   showToast('✅ Auto-published to ' + done + ' member(s)', true);
+        else            showToast('ℹ️ Nothing to publish — already up to date', true);
+    } else if(done){
+        showToast('🔄 Monthly QR published to ' + done + ' member(s)', true);
+    }
+    if(done && typeof qrRenderVersions === 'function') qrRenderVersions();
+    return { done: done, failed: failed };
+}
+
+// Form helpers
+function qrAutoToggleUI(){
+    var on  = !!(document.getElementById('qr_auto') && document.getElementById('qr_auto').checked);
+    var box = document.getElementById('qr_auto_opts');
+    if(box) box.style.display = on ? 'block' : 'none';
+    var hint = document.getElementById('qr_auto_hint');
+    if(!hint || !on) return;
+    var P = _qrClampDay(document.getElementById('qr_pub_day').value, 1);
+    var D = _qrClampDay(document.getElementById('qr_due_day').value, 5);
+    var n = Object.keys(_qrSelectedMembers || {}).length;
+    hint.textContent = 'Every month on the ' + _qrOrd(P) + ', this version\'s QR (UPI, amount & note above) is published to its ' + n
+        + ' member(s) with due date ' + _qrOrd(D) + (D < P ? ' of the next month' : '') + '. Tap Save to activate.';
+}
+function _qrFillAutoUI(ver){
+    var cb = document.getElementById('qr_auto'); if(!cb) return;
+    cb.checked = !!(ver && ver.auto);
+    document.getElementById('qr_pub_day').value = (ver && ver.pubDay) || 1;
+    document.getElementById('qr_due_day').value = (ver && ver.dueDay) || 5;
+    qrAutoToggleUI();
+    var st = document.getElementById('qr_auto_status');
+    if(st){
+        st.textContent = (ver && ver.auto)
+            ? (ver.lastRun ? '✅ Last auto-publish: ' + ver.lastRun + (ver.lastRunAt ? ' (' + new Date(ver.lastRunAt).toLocaleString('en-IN') + ')' : '') : '⏳ First auto-publish: ' + (ver.autoStart || 'next cycle'))
+            : '';
+    }
+}
+async function qrAutoRunNow(){
+    var name = (document.getElementById('qr_version_name').value || '').trim();
+    if(!name){ showToast('❌ Enter a version name and save first', false); return; }
+    await qrSaveVersion();                         // make sure the latest form values are saved
+    var vers = await _qrFetchVersions();
+    var ver  = vers.find(function(v){ return v.name === name; });
+    if(!ver || !ver.auto){ showToast('❌ Turn on Auto-publish first', false); return; }
+    var cyc = qrCycleFor(ver);
+    if(!confirm('Publish "' + ver.name + '" for ' + cyc.label + ' (due ' + fmtDate(cyc.due) + ') to ' + Object.keys(ver.members).length + ' member(s) now?')) return;
+    await qrAutoRunAll({ force: true, only: name });
+    qrLoadVersionStatus(name);
+}
+async function qrLoadVersionStatus(name){
+    var vers = await _qrFetchVersions();
+    var ver  = vers.find(function(v){ return v.name === name; });
+    if(ver) _qrFillAutoUI(ver);
 }

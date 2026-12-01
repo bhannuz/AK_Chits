@@ -192,6 +192,7 @@ function applyUserSession(user){
         updateUI();
         pollPendingRequests();
         setTimeout(checkAndShowBackupReminder, 1200);
+        setTimeout(function(){ if(typeof qrAutoRunAll === 'function') qrAutoRunAll({ silent: true }); }, 3000);   // monthly QR auto-publish
         if(localStorage.getItem('akdf_balances_fixed_v1')!=='1' && typeof recalculateAllPaymentBalances==='function'){
             recalculateAllPaymentBalances();
         }
