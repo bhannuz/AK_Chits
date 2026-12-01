@@ -27,6 +27,7 @@
     <style id="homeAdvancedCss">
     /* Home tab: icon tile, Record Payment, group cards with member rows */
     .hm-tile{background:var(--card-bg);border:1px solid var(--border);border-radius:16px;padding:8px 4px 4px;}
+    .hm-back{display:inline-flex;align-items:center;gap:6px;margin-top:10px;background:var(--card-bg);border:1px solid var(--border);color:var(--text-primary);border-radius:99px;padding:6px 14px;font-size:0.8rem;font-weight:700;cursor:pointer;}
     .hm-pay{display:flex;align-items:center;gap:10px;width:100%;height:48px;padding:0 16px;border:none;border-radius:14px;background:#ffc107;color:#1a1a1a;font-size:0.95rem;font-weight:800;cursor:pointer;box-shadow:0 4px 14px rgba(255,193,7,0.22);}
     .hm-pay small{margin-left:auto;font-size:0.72rem;font-weight:600;opacity:.75;}
     .hm-sbtn{width:32px;height:32px;border-radius:50%;border:1px solid var(--border);background:var(--card-bg);color:var(--text-dim);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:0.8rem;padding:0;}
@@ -674,6 +675,7 @@
 
     <!-- PLANNER TAB -->
     <div id="plannerTab" class="tab-content">
+        <button type="button" class="hm-back" onclick="switchTab('home')">← Home</button>
         <div style="padding-top:12px;">
 
             <!-- Sub-tab buttons -->
@@ -828,6 +830,7 @@
 
     <!-- BACKUP TAB -->
     <div id="backupTab" class="tab-content">
+        <button type="button" class="hm-back" onclick="switchTab('home')">← Home</button>
         <!-- ── Statistics Sub-tab ── -->
         <div id="bkStatsPanel" style="padding-top:12px;">
 
@@ -1214,7 +1217,7 @@
 <script src="js/config.js"></script>
 <script src="js/firebase.js?v=20260610_v1"></script>
 <script src="js/helpers.js?v=20260619_v2"></script>
-<script src="js/ui.js?v=20261114_v11"></script>
+<script src="js/ui.js?v=20261120_v12"></script>
 <script src="js/ledger.js?v=20261017_v2"></script>
 <script src="js/members.js?v=20260610_v1"></script>
 <script src="js/groups.js?v=20261113_v3"></script>
