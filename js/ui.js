@@ -15,6 +15,12 @@ function normalizePaidBy(paidBy) {
 }
 
 function switchTab(t){
+    // Always leave Home (and other pages) in a clean state: close any open tool panel
+    // (QR / Reminders / Spin / Backup) and the "More" row, then start at the top.
+    try{
+        if(typeof iosCloseTools === 'function') iosCloseTools();
+        if(typeof hmToggleMore === 'function') hmToggleMore(false);
+    }catch(e){}
     document.querySelectorAll('.tab-content').forEach(c=>c.classList.remove('active'));
     document.querySelectorAll('.nav-item').forEach(i=>i.classList.remove('active'));
     document.querySelectorAll('.tab-nav-item-desktop').forEach(i=>i.classList.remove('active'));
@@ -29,6 +35,7 @@ function switchTab(t){
     if(desktopNav) desktopNav.classList.add('active');
     
     updateUI();
+    try{ window.scrollTo(0,0); }catch(e){}
 }
 
 async function migrateData(){
