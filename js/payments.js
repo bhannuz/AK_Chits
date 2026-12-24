@@ -34,6 +34,15 @@ async function getPaidSlots(memberId, groupId, group, enrollmentId, slotNum){
 }
 
 // Check if a specific slot already has chitPicked=Yes — slot-isolated
+// Synchronous version of the same rule, for one payment record
+function chitPickedMatch(p, memberId, groupId, enrollmentId, slotNum){
+    if(p.chitPicked !== 'Yes') return false;
+    if(p.memberId !== memberId || p.groupId !== groupId) return false;
+    const pSlot = p.slotNum ? Number(p.slotNum) : 1;
+    if(pSlot !== (Number(slotNum) || 1)) return false;
+    if(enrollmentId && p.enrollmentId && p.enrollmentId !== '') return p.enrollmentId === enrollmentId;
+    return true;
+}
 async function isChitAlreadyPicked(ps, memberId, groupId, enrollmentId, slotNum){
     return ps.some(p => {
         if(p.chitPicked !== 'Yes') return false;
@@ -863,13 +872,25 @@ async function openEditPayment(pid){
     document.getElementById('epDate').value=p.date||'';
     document.getElementById('epChit').value=p.chit||'';
     document.getElementById('epPaid').value=p.paid||'';
-    document.getElementById('epBal').value=p.balance||'';
-    document.getElementById('epPaidBy').value=p.paidBy||'';
-    document.getElementById('epChitPicked').value=p.chitPicked||'No';
+    epCalcBalance();   // balance always shown (0 included), calculated from chit - paid
+    await loadPaidByOptions();
+    epFillPaidBy(p.paidBy);
     document.getElementById('epChitPickedBy').value=p.chitPickedBy||'';
-    document.getElementById('epPaymentNote').value=p.paymentNote||'';
+    // payment note: preset value, or a custom text
+    const noteSel=document.getElementById('epPaymentNote'), noteCustom=document.getElementById('epCustomNote');
+    const presets=[...noteSel.options].map(o=>o.value).filter(v=>v&&v!=='Custom');
+    if(p.paymentNote && !presets.includes(p.paymentNote)){ noteSel.value='Custom'; noteCustom.value=p.paymentNote; }
+    else { noteSel.value=p.paymentNote||''; noteCustom.value=''; }
     onEditNoteChange();
-    document.getElementById('epChitPickedNameDiv').style.display=p.chitPicked==='Yes'?'block':'none';
+
+    // who / which group is being edited
+    const [msAll,gsAll]=await Promise.all([getCollection('members'),getCollection('groups')]);
+    const mem=msAll.find(m=>m.id===p.memberId), grp0=gsAll.find(g=>g.id===p.groupId);
+    const who=document.getElementById('epWho');
+    if(who){ who.innerHTML='\ud83d\udc64 <b>'+(mem?mem.name:'Member')+'</b>'+(grp0?' \u00b7 '+(grp0.name||''):'')+(p.slotNum>1?' \u00b7 Chit '+p.slotNum:''); who.style.display='block'; }
+
+    // Chit picked: 'Yes' is not allowed when this member/slot already picked in ANOTHER payment
+    await epUpdateChitPicked(p, ps);
 
     const infoBox=document.getElementById('epMultiMonthInfo');
     const detailEl=document.getElementById('epMultiMonthDetail');
@@ -888,6 +909,39 @@ async function openEditPayment(pid){
     }
 
     openModal('editPaymentModal');
+}
+
+function epFillPaidBy(current){
+    const sel=document.getElementById('epPaidBy'); if(!sel) return;
+    const opts=getPaidByOptions().slice();
+    const cur=(current||'').trim();
+    let match=opts.find(o=>o.toLowerCase()===cur.toLowerCase());
+    if(cur && !match){ opts.push(cur); match=cur; }      // keep an older / custom mode instead of losing it
+    sel.innerHTML='';
+    const first=document.createElement('option'); first.value=''; first.textContent='-- Mode --'; sel.appendChild(first);
+    opts.forEach(o=>{ const op=document.createElement('option'); op.value=o; op.textContent=o; sel.appendChild(op); });
+    sel.value=match||'';
+}
+
+// Edit-payment Chit Picked rule (same as the Add Payment form, per member + group + chit slot)
+async function epUpdateChitPicked(p, ps){
+    const sel=document.getElementById('epChitPicked'); if(!sel) return;
+    const yes=sel.querySelector('option[value="Yes"]');
+    const others=(ps||[]).filter(x=>x.id!==p.id && !x.isJointMirror);
+    const other=others.find(x=>chitPickedMatch(x,p.memberId,p.groupId,p.enrollmentId||'',p.slotNum||1));
+    sel.value=p.chitPicked==='Yes'?'Yes':'No';
+    if(other){
+        yes.disabled=true;
+        sel.title='Already picked on '+(typeof fmtDate==='function'?fmtDate(other.date):other.date);
+    } else {
+        yes.disabled=false; sel.title='';
+    }
+    const hint=document.getElementById('epChitPickedHint');
+    if(hint){
+        hint.textContent=other?('\u2705 Chit already picked on '+(typeof fmtDate==='function'?fmtDate(other.date):other.date)+' \u2014 "Yes" is disabled'):'';
+        hint.style.display=other?'block':'none';
+    }
+    epTogglePickedName();
 }
 
 function epCalcBalance(){
@@ -914,6 +968,10 @@ async function saveEditPayment(){
     const paymentNote=getEditPaymentNoteText();
     const psBefore=await getCollection('payments');
     const before=psBefore.find(x=>x.id===pid)||{};
+    if(chitPicked==='Yes' && before.chitPicked!=='Yes'){
+        const dup=psBefore.some(x=>x.id!==pid && !x.isJointMirror && chitPickedMatch(x,before.memberId,before.groupId,before.enrollmentId||'',before.slotNum||1));
+        if(dup) return showToast('\u274c This chit is already picked for this member',false);
+    }
     const upd={date,chit,paid,balance,paidBy,chitPicked,chitPickedBy,paymentNote};
     if(chitPicked==='Yes' && before.chitPicked!=='Yes') upd.ackChit='pending'; // queue chit-picked acknowledgement
     await db.collection('payments').doc(pid).update(upd);
@@ -1075,6 +1133,7 @@ function movePaidByOption(i, dir) {
 async function savePaidByOptions() {
     await savePaidByToStorage();
     populatePaidBySelect('pPaidBy');
+    if(_managingFor==='epPaidBy'){ const c=document.getElementById('epPaidBy'); epFillPaidBy(c?c.value:''); }
     closeModal('managePaidByModal');
     showToast('✅ Payment modes saved!');
 }
